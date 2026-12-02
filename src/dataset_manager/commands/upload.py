@@ -362,7 +362,10 @@ def upload(
         *,
         context: Callable,
     ) -> None:
-        object_key = Path(prefix or "") / node.data.path.relative_to(path.parent.resolve())
+        # Relative to the uploaded directory, not its parent: the parent's name is
+        # already given by `path` (and usually by the prefix too), so including it
+        # duplicates a component in every object key.
+        object_key = Path(prefix or "") / node.data.path.relative_to(path.resolve())
         try:
             tick(description=f"Compressing {node.data.path.name}")
 

@@ -141,8 +141,8 @@ def _differs(a: Fingerprint, b: Fingerprint) -> bool:
     return (a.size, a.checksum) != (b.size, b.checksum)
 
 
-def _member_key(parent: str, member: str, *, strip: tuple[str, ...]) -> str | None:
-    """Virtual key of an archive member, relative to the archive's parent directory.
+def _member_key(parent: str, member: str) -> str | None:
+    """Virtual key of an archive member, joined onto the archive's parent directory.
 
     Shared by the S3 and local collectors so the two sides cannot normalize a member
     differently: `/` separators are unified, and empty, `.` and `..` components, plus a
@@ -150,26 +150,11 @@ def _member_key(parent: str, member: str, *, strip: tuple[str, ...]) -> str | No
     arcname would otherwise produce keys only one side recognizes, and every such member
     would be reported as present on one side only.
 
-    `strip` is a list of candidate prefixes, in priority order, that an archive's
-    arcnames may carry ahead of the member's path relative to the archive. The README
-    download flow (`sync` the prefix into `downloads/`, then `7z x` each zip in place)
-    writes members verbatim, so an archive holds `<prefix-leaf>/<seq>/<file>`; removing
-    the first matching candidate maps such a member to the same key as a bare name,
-    i.e. `<parent>/<member>`. A member matching no candidate is left alone, which keeps
-    a member legitimately starting with one of those names as its first component.
-
     Returns None for a member that normalizes to nothing (or to the parent directory
     itself), which is a directory-like entry the member lists already skip; keeping it
     would file the member under the archive's own key.
     """
     parts = [part for part in member.replace("\\", "/").split("/") if part not in {"", ".", ".."}]
-    if not parts:
-        return None
-    for candidate in strip:
-        prefix = [part for part in candidate.replace("\\", "/").split("/") if part not in {"", ".", ".."}]
-        if prefix and parts[: len(prefix)] == prefix:
-            parts = parts[len(prefix) :]
-            break
     if not parts:
         return None
     return posixpath.join(parent, *parts)
@@ -200,9 +185,6 @@ def _collect_virtual_files(*, s3_client: S3Client, location: Prefix, workers: in
     """
     objects = list_objects(s3_client=s3_client, bucket=location.bucket, prefix=location.prefix)
     tree = VirtualTree(objects=len(objects))
-    # Last path component of the operand prefix; the README's `sync` + `7z x` flow
-    # lands members under it, so it is a candidate prefix to strip.
-    leaf = posixpath.basename(location.prefix)
 
     suffixes = {key: archive_suffix(key) for key in objects}
     archive_keys = [key for key, suffix in suffixes.items() if suffix in SEEKABLE_ARCHIVE_SUFFIXES]
@@ -237,13 +219,9 @@ def _collect_virtual_files(*, s3_client: S3Client, location: Prefix, workers: in
     for key, manifest in manifests.items():
         kind = "tar" if suffixes[key] == ".tar" else "zip"
         parent = posixpath.dirname(key)
-        # `upload` writes members relative to the partition root, so an archive's
-        # arcnames can carry the archive's directory (`parent`) or the prefix's own
-        # last component ahead of the path; either is stripped before joining.
-        strip = tuple(candidate for candidate in (parent, leaf) if candidate)
         has_nested = False
         for member, (size, crc) in manifest.items():
-            virtual_key = _member_key(parent, member, strip=strip)
+            virtual_key = _member_key(parent, member)
             if virtual_key is None:
                 continue
             if archive_suffix(member) is not None:
@@ -364,7 +342,7 @@ def _collect_local_files(*, path: Path, workers: int) -> VirtualTree:
         parent = posixpath.dirname(relative)
         has_nested = False
         for member, (size, crc) in manifest.items():
-            virtual_key = _member_key(parent, member, strip=(parent,) if parent else ())
+            virtual_key = _member_key(parent, member)
             if virtual_key is None:
                 continue
             tree.files[virtual_key] = Fingerprint(kind=kind, size=size, checksum=None if crc is None else str(crc))
