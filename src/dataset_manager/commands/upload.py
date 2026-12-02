@@ -362,10 +362,16 @@ def upload(
         *,
         context: Callable,
     ) -> None:
-        # Relative to the uploaded directory, not its parent: the parent's name is
-        # already given by `path` (and usually by the prefix too), so including it
-        # duplicates a component in every object key.
-        object_key = Path(prefix or "") / node.data.path.relative_to(path.resolve())
+        # Key relative to the uploaded directory. The tree root is `path` itself, so a
+        # node is normally below it; when the root is archived whole the zip sits
+        # beside `path` and keys at the prefix root under its own name. Either way the
+        # caller's directory name is not repeated in the key (the prefix already has it).
+        root = Path(path).resolve()
+        try:
+            relative = node.data.path.resolve().relative_to(root)
+        except ValueError:
+            relative = Path(node.data.path.name)
+        object_key = Path(prefix or "") / relative
         try:
             tick(description=f"Compressing {node.data.path.name}")
 
@@ -381,7 +387,10 @@ def upload(
                 try:
                     with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_LZMA) as archive:
                         if s3.bucket is not None or s3.prefix is not None or output_dir is not None:
-                            zip_root = node.data.path.parent.resolve()
+                            # Members are relative to the key's own directory, so the
+                            # readme's `7z x <zip> -o<dirname zip>` restores each file to
+                            # its path under the uploaded directory.
+                            zip_root = root / relative.parent
                             for n in node.find_all(match=lambda n: n.is_leaf(), add_self=True):
                                 # Byte-smooth progress, even within a single large file.
                                 write_zip_stream(
